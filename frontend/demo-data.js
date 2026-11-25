@@ -294,6 +294,7 @@ export const stations = [
     lng: 77.4955,
     rate: 16,
     pinned: true,
+    demo: true,
     amenities: ["Open 24/7", "Live on the operator dashboard", "Parking"],
     connectors: [
       { id: "DB-01", type: "CCS2", power: 50, available: true },

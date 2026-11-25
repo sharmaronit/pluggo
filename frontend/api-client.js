@@ -18,6 +18,7 @@ class ChargeFlowApi {
 
   health() { return this.request("/api/health"); }
   operatorAuth() { return this.request("/api/operator/auth"); }
+  chargerScreens() { return this.request("/api/operator/charger-screens"); }
   station() { return this.request("/api/station"); }
   charger(id) { return this.request(`/api/chargers/${encodeURIComponent(id)}`); }
   plan(data) { return this.request("/api/plan", { method: "POST", body: JSON.stringify(data) }); }

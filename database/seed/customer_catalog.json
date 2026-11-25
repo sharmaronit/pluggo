@@ -387,7 +387,8 @@
           "power": 3.3,
           "available": true
         }
-      ]
+      ],
+      "demo": true
     },
     {
       "id": "CP",

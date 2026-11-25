@@ -124,6 +124,9 @@ class Store {
  // Demo chargers: cables plugged in at the charger (connector -> time). Real OCPP chargers report this themselves.
  std::map<std::string,std::int64_t> plugged;
  public:
+ Json chargerScreens(){Json j;j["ok"]=true;Json::list list;for(const auto& st:catalog["stations"])for(const auto& c:st["connectors"]){const std::string id=c["id"].s();if(real(id))continue;
+   Json item;item["id"]=id;item["station"]=string(st,"name",id);item["type"]=std::string(c["type"].s());item["link"]="/charger.html?id="+id+"&key="+screenKey(id);list.push_back(std::move(item));}
+  j["screens"]=std::move(list);return j;}
  // What the charger's own screen shows: its state and the charge on it.
  Json chargerView(const std::string& id){advance();const auto c=connector(id);Json j;j["ok"]=true;j["id"]=id;j["station"]=stationName(c.station);j["type"]=c.type;j["power"]=c.power;j["demo"]=!real(id);
   const auto all=sessions();const Session* current=nullptr;for(const auto& s:all)if(s.connector==id&&(!s.ended||nowMs()-s.ended<90000)){current=&s;break;}
@@ -133,7 +136,11 @@ class Store {
    j["session"]["cost"]=current->energy*current->rate;j["session"]["model"]=current->model.empty()?string(profile(current->vehicle),"name",current->vehicle):current->model;j["session"]["reason"]=current->reason;j["session"]["carReading"]=current->carSoc>=0;}
   return j;}
  // The cable on a demo charger. Unplugging during a charge ends it, as on a real charger.
- void plug(const std::string& id,bool on){const auto c=connector(id);if(real(id))throw ApiError(409,"A real charger reports its own cable");
+ // Each demo charger screen gets a key derived from the server's secret; the operator dashboard
+ // hands out the links. Without the key nobody can plug or unplug a charger remotely.
+ std::string screenKey(const std::string& id){return hmacSha256Hex("pluggo-charger-screen|"+key,id).substr(0,24);}
+ void plug(const std::string& id,bool on,const std::string& given){const auto c=connector(id);if(real(id))throw ApiError(409,"A real charger reports its own cable");
+  if(given.empty()||!constantTimeEquals(screenKey(id),given))throw ApiError(403,"Open this charger screen from the operator dashboard to control the cable");
   if(on){plugged[id]=nowMs();return;}plugged.erase(id);
   for(auto s:sessions())if(s.connector==id&&!s.ended){s.ended=nowMs();s.paused=false;s.reason="Cable unplugged at the charger";persist(s);}}
  private:
@@ -177,6 +184,8 @@ public:
  Store():mode(env("CHARGEFLOW_SIMULATION_MODE","clock")),key(env("CHARGEFLOW_SIMULATOR_KEY","local-simulator-key")),speed(std::stod(env("CHARGEFLOW_SIMULATION_SPEED","60"))) {
   if((mode!="clock"&&mode!="meter")||!std::isfinite(speed)||speed<=0||speed>600)throw std::runtime_error("Invalid simulation configuration");
   std::ifstream input(env("CHARGEFLOW_CATALOG_FILE",EV_CATALOG_FILE));std::ostringstream content;content<<input.rdbuf();catalog=crow::json::load(content.str());if(!catalog||!catalog.has("stations")||!catalog.has("vehicles"))throw std::runtime_error("Cannot load customer catalog");
+  // Demo stations (the pinned "Dashboard" station) are for presentations. PLUGGO_DEMO_STATIONS=off hides them.
+  if(env("PLUGGO_DEMO_STATIONS","on")=="off"){Json copy(catalog);Json::list kept;for(const auto& st:catalog["stations"])if(!(st.has("demo")&&st["demo"].t()==crow::json::type::True))kept.emplace_back(Json(st));copy["stations"]=std::move(kept);catalog=crow::json::load(copy.dump());}
   {std::string raw=env("PLUGGO_REAL_CONNECTORS",""),item;for(char& c:raw)if(c==',')c=' ';std::istringstream in(raw);while(in>>item){connector(item);realConnectors.insert(item);}}
   const auto path=env("CHARGEFLOW_CUSTOMER_DB","data/pluggo.sqlite3");if(path!=":memory:"){auto parent=std::filesystem::path(path).parent_path();if(!parent.empty())std::filesystem::create_directories(parent);}
   if(sqlite3_open(path.c_str(),&db)!=SQLITE_OK)throw std::runtime_error("Cannot open customer database");sqlite3_busy_timeout(db,5000);query("PRAGMA journal_mode=WAL");query("PRAGMA foreign_keys=ON");
@@ -536,11 +545,13 @@ void registerCustomerApi(crow::SimpleApp& app){initIntegrations();publicDirector
  CROW_ROUTE(app,"/api/customer/preferences").methods(crow::HTTPMethod::PUT)([](const crow::request& r){return customer(r,false,[&](const std::string& owner){store->preferences(owner,body(r));return store->snapshot(owner);});});
  CROW_ROUTE(app,"/api/customer/verify").methods(crow::HTTPMethod::POST)([](const crow::request& r){return customer(r,false,[&](const std::string& owner){return store->verify(owner,body(r));});});
  CROW_ROUTE(app,"/api/customer/sessions").methods(crow::HTTPMethod::POST)([](const crow::request& r){return customer(r,false,[&](const std::string& owner){auto id=store->start(owner,body(r),r.get_header_value("Idempotency-Key"));auto j=store->snapshot(owner);j["sessionId"]=id;return j;});});
+ // Operator dashboard: the links (with keys) that open each demo charger's screen.
+ CROW_ROUTE(app,"/api/operator/charger-screens")([](const crow::request& r){if(auto denied=operatorDenied(r))return std::move(*denied);std::lock_guard<std::mutex> lock(store->mutex);return response(store->chargerScreens());});
  // The charger's own screen (charger.html): public status, and the demo cable.
  CROW_ROUTE(app,"/api/customer/chargers/<string>")([](const std::string& id){std::lock_guard<std::mutex> lock(store->mutex);try{return response(store->chargerView(id));}catch(const ApiError& e){return failure(e.what(),e.status);}});
  CROW_ROUTE(app,"/api/customer/chargers/<string>/cable").methods(crow::HTTPMethod::POST)([](const crow::request& r,const std::string& id){std::lock_guard<std::mutex> lock(store->mutex);
   try{const auto in=crow::json::load(r.body);if(!in||!in.has("plugged")||(in["plugged"].t()!=crow::json::type::True&&in["plugged"].t()!=crow::json::type::False))throw ApiError(400,"Send {\"plugged\": true or false}");
-   store->begin();try{store->plug(id,in["plugged"].b());store->commit();}catch(...){store->rollback();throw;}return response(store->chargerView(id));}
+   store->begin();try{store->plug(id,in["plugged"].b(),r.get_header_value("X-Charger-Screen-Key"));store->commit();}catch(...){store->rollback();throw;}return response(store->chargerView(id));}
   catch(const ApiError& e){return failure(e.what(),e.status);}});
  CROW_ROUTE(app,"/api/customer/sessions/<string>/battery").methods(crow::HTTPMethod::POST)([](const crow::request& r,const std::string& id){return customer(r,false,[&](const std::string& owner){const auto in=body(r);store->carBattery(owner,id,number(in,"soc",-1));return store->snapshot(owner);});});
  CROW_ROUTE(app,"/api/customer/sessions/<string>/pause").methods(crow::HTTPMethod::POST)([](const crow::request& r,const std::string& id){return customer(r,false,[&](const std::string& owner){store->pause(owner,id,true);return store->snapshot(owner);});});

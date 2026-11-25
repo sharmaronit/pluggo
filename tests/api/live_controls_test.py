@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Live controls on demo chargers: the charger's screen (status + cable), plug-in detection in the
 app state, pause/resume (no energy while paused) and unplugging during a charge."""
+import hashlib
+import hmac
 import http.cookiejar
 import json
 import os
@@ -32,6 +34,15 @@ class Client:
                 return response.status, json.load(response)
         except urllib.error.HTTPError as response:
             return response.code, json.load(response)
+
+
+def screen_key(connector):
+    return hmac.new(f'pluggo-charger-screen|{KEY}'.encode(), connector.encode(), hashlib.sha256).hexdigest()[:24]
+
+
+def cable(client, connector, plugged, key=True):
+    headers = {'X-Charger-Screen-Key': screen_key(connector)} if key is True else ({'X-Charger-Screen-Key': key} if key else {})
+    return client.call(f'chargers/{connector}/cable', 'POST', {'plugged': plugged}, headers=headers)
 
 
 def until(check, timeout=10, message='condition'):
@@ -67,10 +78,16 @@ def main():
             code, view = customer.call('chargers/DB-01')
             assert code == 200 and view['status'] == 'available' and view['station'] == 'Dashboard' and view['demo'], view
             assert customer.call('chargers/NOPE-1')[0] == 404
-            code, view = customer.call('chargers/DB-01/cable', 'POST', {'plugged': True})
+            # Without the charger screen's key (from the operator dashboard), nobody can move the cable.
+            assert cable(customer, 'DB-01', True, key=None)[0] == 403
+            assert cable(customer, 'DB-01', True, key='0' * 24)[0] == 403
+            screens = urllib.request.urlopen(f'http://127.0.0.1:{PORT}/api/operator/charger-screens', timeout=10)
+            links = {s['id']: s['link'] for s in json.load(screens)['screens']}
+            assert links['DB-01'].endswith('key=' + screen_key('DB-01')), links
+            code, view = cable(customer, 'DB-01', True)
             assert code == 200 and view['status'] == 'plugged' and view['plugged'], view
             assert 'DB-01' in customer.call('state')[1]['state']['plugged'], 'app learns the cable is in'
-            assert customer.call('chargers/DB-01/cable', 'POST', {'plugged': 'yes'})[0] == 400
+            assert cable(customer, 'DB-01', 'yes')[0] == 400
 
             # Start from the app: the charger shows the live charge; the plug is no longer "waiting".
             plan = {'station': 'DB', 'connector': 'DB-01', 'vehicle': 'car', 'model': 'nexon-ev-45', 'startSoc': 30, 'target': 90, 'budget': 1000}
@@ -94,7 +111,7 @@ def main():
             until(lambda: session()['energy'] > held, message='energy after resume')
 
             # Unplugging at the charger ends the charge, as on a real one.
-            customer.call('chargers/DB-01/cable', 'POST', {'plugged': False})
+            cable(customer, 'DB-01', False)
             ended = until(lambda: session()['ended'] and session(), message='unplug ends session')
             assert ended['reason'] == 'Cable unplugged at the charger', ended
             assert customer.call(f'sessions/{sid}/pause', 'POST', {})[0] == 409, 'cannot pause an ended charge'
@@ -104,8 +121,28 @@ def main():
                 if process:
                     process.terminate()
                     process.wait(timeout=10)
-    print('PASS: charger screen status and cable, plug-in detection, pause/resume without energy, unplug ends the charge')
+    print('PASS: charger screen status and keyed cable, plug-in detection, pause/resume without energy, unplug ends the charge, demo stations off')
+
+def demo_off():
+    global PORT
+    # PLUGGO_DEMO_STATIONS=off: the demo "Dashboard" station is gone for real use.
+    PORT = 18087
+    with tempfile.TemporaryDirectory() as folder:
+        env = {**os.environ, 'CHARGEFLOW_PORT': str(PORT), 'CHARGEFLOW_CUSTOMER_DB': str(Path(folder) / 'off.sqlite3'),
+               'CHARGEFLOW_SIMULATOR_KEY': KEY, 'PLUGGO_DEMO_STATIONS': 'off'}
+        for key in ('PLUGGO_FIREBASE_PROJECT_ID', 'RAZORPAY_KEY_ID', 'PLUGGO_OPERATOR_PHONES'):
+            env.pop(key, None)
+        server = subprocess.Popen([str(BINARY)], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            client = Client()
+            boot = until(lambda: (reply := client.call('bootstrap'))[0] == 200 and reply[1], message='server (demo off) ready')
+            ids = [st['id'] for st in boot['catalog']['stations']]
+            assert 'DB' not in ids and 'CP' in ids, ids
+            assert client.call('chargers/DB-01')[0] == 404
+        finally:
+            server.terminate(); server.wait(timeout=10)
 
 
 if __name__ == '__main__':
     main()
+    demo_off()

@@ -144,6 +144,8 @@ function savePrefs() { try { localStorage.setItem("pluggo.prefs", JSON.stringify
 // The driver's exact model per vehicle type, and the battery % they last entered.
 const readStored = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const chosenModels = readStored("pluggo.models", {});
+// Stations this driver opened recently (or scanned): only they get "your car is plugged in" there.
+const recentStations = new Map();
 let batteryNow = Number(readStored("pluggo.batteryNow", 25));
 if (!Number.isFinite(batteryNow) || batteryNow < 0 || batteryNow > 95) batteryNow = 25;
 // The chosen model's battery and charging power, or the vehicle type's own profile.
@@ -1299,6 +1301,7 @@ $("#flowDialog").addEventListener("click", (event) => {
 const notice = (message) =>
   `<p class="dialog-note">${icon("shield")}<span>${message}</span></p>`;
 function openStation(station) {
+  if (station?.id) recentStations.set(station.id, Date.now());
   if (!station) return;
   const v = vehicles[state.vehicle];
   const destination = new URL("https://www.google.com/maps/dir/");
@@ -2046,6 +2049,10 @@ function offerPluggedCharger(plugged) {
     const station = stations.find((st) => st.connectors.some((c) => c.id === id));
     const connector = station?.connectors.find((c) => c.id === id);
     if (!station || !connector) continue;
+    // Only a driver at that charger: within 300 m by the phone's location, or who opened it in
+    // the last 15 minutes. Everyone else never sees someone else's cable.
+    const here = (origin.device && distance(station, origin) < 0.3) || Date.now() - (recentStations.get(station.id) || 0) < 15 * 60000;
+    if (!here) continue;
     offeredPlugs.add(id);
     const fits = vehicles[state.vehicle].connectors.includes(connector.type);
     notify(`plug-${id}`, "Car plugged in", `${station.name} · ${id} (${connector.type}). Open Pluggo to start charging.`);

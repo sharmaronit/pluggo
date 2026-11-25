@@ -52,8 +52,10 @@ public final class PluggoCarService extends CarAppService {
     static final CarColor AMBER = CarColor.createCustom(0xFFF5A524, 0xFFF5A524);
 
     @NonNull @Override public HostValidator createHostValidator() {
-        // Test build: accept any Android Auto host, including the Desktop Head Unit used for demos.
-        return HostValidator.ALLOW_ALL_HOSTS_VALIDATOR;
+        // Only Google's Android Auto / Automotive hosts (the Desktop Head Unit runs through the
+        // Android Auto app, so demos still work). Debuggable test builds accept any host.
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) return HostValidator.ALLOW_ALL_HOSTS_VALIDATOR;
+        return new HostValidator.Builder(getApplicationContext()).addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample).build();
     }
 
     @NonNull @Override public Session onCreateSession() {

@@ -76,9 +76,12 @@
 <script>
   const params = new URLSearchParams(location.search);
   let id = (params.get("id") || "DB-01").toUpperCase();
+  const screenKey = params.get("key") || "";
   const $ = (s) => document.getElementById(s);
   $("chargerPick").value = [...$("chargerPick").options].some((o) => o.value === id) ? id : $("chargerPick").value;
+  // Each charger's key is different: switching charger opens that charger's link from the dashboard.
   $("chargerPick").onchange = () => { id = $("chargerPick").value; history.replaceState(null, "", `?id=${id}`); view = null; load(); };
+  $("chargerPick").disabled = !!screenKey;
   let view = null, busy = false;
 
   const TEXT = {
@@ -112,7 +115,8 @@
     }
     $("cable").textContent = v.plugged ? "Unplug cable" : "Plug in cable";
     $("cable").classList.toggle("unplug", v.plugged);
-    $("cable").disabled = busy || !v.demo || v.status === "disabled";
+    $("cable").disabled = busy || !v.demo || v.status === "disabled" || !screenKey;
+    if (!screenKey) $("hint").textContent = "View only. Open this screen from the operator dashboard to plug in the cable.";
   }
 
   async function load() {
@@ -133,7 +137,7 @@
     busy = true; $("cable").disabled = true;
     try {
       const reply = await fetch(`/api/customer/chargers/${encodeURIComponent(id)}/cable`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ plugged: !view.plugged }) });
+        method: "POST", headers: { "Content-Type": "application/json", "X-Charger-Screen-Key": screenKey }, body: JSON.stringify({ plugged: !view.plugged }) });
       const data = await reply.json();
       if (!reply.ok || data.ok === false) throw new Error(data.error || "Could not change the cable");
       render(data);

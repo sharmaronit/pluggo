@@ -408,7 +408,16 @@ const initialPanel = location.hash.slice(1);
 const initialButton = document.querySelector(`.nav-item[data-target="${["overview","recent","schedule","queue","energy","emergency"].includes(initialPanel) ? initialPanel : "overview"}"]`);
 initialButton?.click();
 updateClock(); setInterval(()=>{if(!document.hidden)updateClock();},1000); previewSolar();
-Promise.all([api.health(),api.station(),api.queue()]).then(([_,station,queue])=>{setApiStatus(true);renderStation(station);renderQueue(queue.items);}).catch(()=>{setApiStatus(false);renderSlots(fallback.slots);renderQueue(fallback.queue);});
+Promise.all([api.health(),api.station(),api.queue()]).then(([_,station,queue])=>{setApiStatus(true);renderStation(station);renderQueue(queue.items);loadChargerScreens();}).catch(()=>{setApiStatus(false);renderSlots(fallback.slots);renderQueue(fallback.queue);});
 setInterval(()=>{ if(!document.hidden){refreshStation();if(apiOnline)refreshQueue();} },3000);
 // Reload live data as soon as an operator signs in (operator-auth.js).
-window.addEventListener("operator-signed-in",()=>{refreshStation();refreshQueue();});
+window.addEventListener("operator-signed-in",()=>{refreshStation();refreshQueue();loadChargerScreens();});
+// Links to the demo chargers' own screens. The key in each link is what lets that screen move the cable.
+async function loadChargerScreens(){
+  try{
+    const {screens=[]}=await api.chargerScreens();
+    const base=location.hostname.endsWith("vercel.app")?"https://pluggo-customer-demo.onrender.com":"";
+    $("#chargerScreens").innerHTML=screens.map(s=>`<div class="customer-session-row"><strong>${escapeHTML(s.station)} · ${escapeHTML(s.id)}</strong><small>${escapeHTML(s.type)}</small><a href="${escapeHTML(base+s.link)}" target="_blank" rel="noopener">Open charger screen ↗</a></div>`).join("")||'<p class="queue-empty">No demo chargers on this server.</p>';
+    $("#chargerScreensCard").hidden=false;
+  }catch{ $("#chargerScreensCard").hidden=true; }
+}
